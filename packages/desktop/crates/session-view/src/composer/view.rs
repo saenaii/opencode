@@ -165,6 +165,28 @@ struct PromptFieldSpec<'a> {
     spellcheck: bool,
 }
 
+/// Inline-Markdown MVP: byte spans for closed `**strong**` runs in the draft — the content is
+/// bolded and the two markers concealed. Ranges are relative to the authored text, so editing,
+/// selection, copy, and the sent prompt all keep the original `**…**` source. Parsed per build;
+/// a revision-keyed cache arrives with the full feature.
+fn bold_marks(text: &str) -> (Vec<rune::Span>, Vec<std::ops::Range<usize>>) {
+    let mut bold = Vec::new();
+    let mut markers = Vec::new();
+    // rune-markdown's Start/End ranges cover the whole inline element, markers included
+    // (`End(Strong)` spans all of `**bold**`), so the content sits two bytes inside each edge.
+    for (event, range) in rune_markdown::Parser::new(text).into_offset_iter() {
+        match event {
+            rune_markdown::Event::End(rune_markdown::TagEnd::Strong) if range.len() > 4 => {
+                bold.push(rune::Span::new(range.start + 2, range.end - 2).bold());
+                markers.push(range.start..range.start + 2);
+                markers.push(range.end - 2..range.end);
+            }
+            _ => {}
+        }
+    }
+    (bold, markers)
+}
+
 #[inline(never)]
 fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
     let mut prompt = prompt_dir(crate::style::field(spec.edit, spec.prompt_font), spec.shell)
@@ -184,6 +206,18 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         }
         if let Some(active) = spec.active_option {
             prompt = prompt.active_descendant(active);
+        }
+    }
+    // Inline-Markdown MVP: bold the contents of closed `**strong**` runs and conceal their
+    // markers. Decoration only — the draft string itself is untouched, so what the composer
+    // sends stays exactly what was typed. Shell mode keeps raw commands.
+    if !spec.shell {
+        let (bold, markers) = bold_marks(&spec.edit.text);
+        if !bold.is_empty() {
+            prompt = prompt.spans(bold);
+        }
+        if !markers.is_empty() {
+            prompt = prompt.conceal(markers);
         }
     }
     prompt
